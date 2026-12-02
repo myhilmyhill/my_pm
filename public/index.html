@@ -1,0 +1,123 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Petit MIRRY Collection — Direct JAR Web Player</title>
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect width='32' height='32' rx='8' fill='%235b3c99'/><text x='16' y='23' font-size='18' text-anchor='middle' fill='%23ffffff' font-family='sans-serif' font-weight='bold'>M</text></svg>">
+  <link rel="stylesheet" href="./style.css">
+</head>
+<body>
+  <div class="app-shell">
+    <header class="topbar">
+      <div class="brand">
+        <span class="brand-badge">UNMODIFIED JAR</span>
+        <h1>Petit MIRRY Collection</h1>
+      </div>
+      <nav class="game-tabs" role="tablist" aria-label="ゲーム選択">
+        <button class="tab-btn active" data-game="pm2" role="tab" aria-selected="true">
+          <span class="tab-title">プチミリー２</span>
+          <span class="tab-sub">mini2.jar / 全7種</span>
+        </button>
+        <button class="tab-btn" data-game="pm3" role="tab" aria-selected="false">
+          <span class="tab-title">プチミリー３</span>
+          <span class="tab-sub">final2.jar / 全8種</span>
+        </button>
+        <button class="tab-btn" data-game="pmt4" role="tab" aria-selected="false">
+          <span class="tab-title">Petit MIRRY type 4</span>
+          <span class="tab-sub">petit4.jar / 全10ステージ</span>
+        </button>
+      </nav>
+    </header>
+
+    <main class="workspace">
+      <section class="stage-column">
+        <div class="toolbar">
+          <div class="toolbar-group">
+            <span class="toolbar-label">表示倍率</span>
+            <div class="seg-control" id="scale-controls">
+              <button data-scale="1">1x</button>
+              <button data-scale="1.5" class="active">1.5x</button>
+              <button data-scale="2">2x</button>
+            </div>
+          </div>
+
+          <div class="toolbar-group">
+            <button id="mute-btn" class="icon-btn" title="ミュート切替">🔊</button>
+            <input id="volume-slider" type="range" min="0" max="100" value="70" aria-label="音量">
+          </div>
+
+          <div class="toolbar-group">
+            <span id="ranking-mode-badge" class="mode-badge" title="ランキングの保存先">確認中...</span>
+            <button id="restart-btn" class="action-btn">↻ リセット</button>
+            <button id="ranking-btn" class="action-btn primary">🏆 ランキング</button>
+          </div>
+        </div>
+
+        <div class="cabinet">
+          <div class="screen-bezel">
+            <canvas id="game-canvas" width="320" height="320" tabindex="0"></canvas>
+            <div id="loading-overlay" class="loading-overlay">
+              <div class="spinner"></div>
+              <div id="loading-text">JAR を読み込み中...</div>
+              <div class="progress-track"><div id="loading-bar" class="progress-bar"></div></div>
+            </div>
+          </div>
+          <div class="screen-footer">
+            <span id="status-game-name">プチミリー２</span>
+            <span id="status-hint">画面をクリックして操作・音声を有効化</span>
+          </div>
+        </div>
+      </section>
+
+      <aside class="info-column">
+        <div class="card">
+          <h2 id="info-title">プチミリー２</h2>
+          <p id="info-desc" class="info-desc"></p>
+          <div class="meta-pills" id="info-pills"></div>
+        </div>
+
+        <div class="card">
+          <h3>操作方法</h3>
+          <ul id="info-controls" class="control-list"></ul>
+        </div>
+
+        <div class="card">
+          <h3>動作方式（無改変 JAR 実行）</h3>
+          <ul class="tech-list">
+            <li>元の <code>.jar</code> ファイルを一切改変・展開せず、そのままブラウザへ配信</li>
+            <li>ブラウザのメモリ上で直接 ZIP 展開・Java 1.1 バイトコード JIT・<code>.au</code> 音声 PCM デコードを実行</li>
+            <li>ランキングは Cloudflare D1 または自前サーバーの SQLite に永続保存（未接続時は <code>localStorage</code>）</li>
+          </ul>
+        </div>
+      </aside>
+    </main>
+  </div>
+
+  <div id="ranking-modal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="ranking-modal-title">
+    <div class="modal-backdrop"></div>
+    <div class="modal-dialog">
+      <div class="modal-header">
+        <div class="modal-title-group">
+          <h2 id="ranking-modal-title">ランキング</h2>
+          <span id="modal-mode-badge" class="mode-badge">確認中...</span>
+        </div>
+        <button id="ranking-close" class="close-btn" aria-label="閉じる">✕</button>
+      </div>
+      <div class="modal-tabs" id="ranking-subtabs"></div>
+      <div class="modal-body" id="ranking-body"></div>
+      <div class="modal-footer">
+        <div class="modal-footer-left">
+          <button id="ranking-reset" class="action-btn danger">ランキングを初期化</button>
+          <button id="ranking-refresh" class="action-btn">↻ 最新を取得</button>
+        </div>
+        <button id="ranking-ok" class="action-btn primary">閉じる</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="toast" class="toast hidden"></div>
+
+  <script type="module" src="./app.js"></script>
+</body>
+</html>

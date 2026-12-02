@@ -1,0 +1,30 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "petit-mirry-collection",
+  "main": "worker/index.js",
+  "compatibility_date": "2026-01-01",
+  "assets": {
+    "directory": "./public",
+    "binding": "ASSETS",
+    "run_worker_first": ["/api/*", "/jars/*"]
+  },
+  "vars": {
+    // Public safety default: disable unauthenticated ranking reset.
+    // Set to "true" if you want the UI reset button enabled, or configure an ADMIN_TOKEN secret.
+    "ALLOW_RESET": "false"
+  },
+  "r2_buckets": [
+    {
+      "binding": "JARS",
+      "bucket_name": "petit-mirry-jars"
+    }
+  ],
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "petit-mirry-rankings",
+      // Create D1 database in Cloudflare Dashboard and paste its Database ID below:
+      "database_id": "7756e5a1-0e5b-43b0-b4a2-91c7547d49e0"
+    }
+  ]
+}

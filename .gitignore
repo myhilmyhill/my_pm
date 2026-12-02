@@ -1,0 +1,17 @@
+# Original copyrighted game archives & folders (never upload to GitHub)
+*.jar
+pm2/
+pm3/
+pmt4/
+public/jars/
+
+# Local SQLite database
+data/
+
+# Node / Wrangler local artifacts
+node_modules/
+.wrangler/
+
+# Python cache
+__pycache__/
+*.pyc
