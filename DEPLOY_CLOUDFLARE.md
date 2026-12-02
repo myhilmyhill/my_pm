@@ -61,5 +61,19 @@ Cloudflare ダッシュボードの Worker → **Settings → Variables and Secr
 - UI のリセットボタンを使いたい場合：`ALLOW_RESET` を `"true"` に変更
 - 管理者のみリセット許可したい場合：Secret として `ADMIN_TOKEN` を追加
 
-### 自分専用・限定公開にする場合（Cloudflare Access）
-Cloudflare Zero Trust ダッシュボード → **Access → Applications → Add an application (Self-hosted)** から Workers の URL を指定し、自分のメールアドレスのみ許可するポリシーを設定すると、R2 の `.jar` やランキング含め認証されたユーザーのみアクセス可能にできます。
+### ランキング不正登録対策（標準有効＋追加オプション）
+ゲーム以外からの直接 POST やリプレイ・異常スコア送信を防ぐため、以下の多層防御が **設定不要で標準有効** になっています（`worker/index.js`・`server.py` 共通）：
+1. **Same-Origin / Fetch-Metadata / カスタムヘッダー検証**：外部サイトや単純な `curl` からの POST を拒否
+2. **サーバー発行プレイセッション＋`HttpOnly; SameSite=Strict` Cookie 紐付け＋IP/UA バインディング**：別端末・スクリプトへのセッション流用を防止
+3. **プレイ中ハートビート＋HMAC-SHA256 署名チェーン**：ゲーム進行中のスコア推移・実入力回数（`isTrusted`）・描画フレーム数を逐次記録・検証
+4. **Proof-of-Work チャレンジ＋1回使い切り消費（アトミック更新）**：自動連投や同一リクエストのリプレイを防止
+5. **ゲーム別スコア／ステージ上限・実経過時間・スコア上昇速度検証**：数秒で高得点を送る・上限超えスコアを送る等の不正を拒否
+6. **IP ごとの永続レート制限**（D1 / SQLite）
+
+さらに強化したい場合は以下を追加できます：
+- **Cloudflare Turnstile（bot・自動ブラウザ対策）**：
+  Cloudflare ダッシュボード → **Turnstile** でウィジェット（Invisible / Managed）を作成し、Worker の **Settings → Variables and Secrets** に以下を設定すると、自動的にセッション開始時の検証が有効化されます。
+  - Variable: `TURNSTILE_SITE_KEY`
+  - Secret: `TURNSTILE_SECRET_KEY`
+- **自分専用・限定公開にする場合（Cloudflare Access）**：
+  Cloudflare Zero Trust ダッシュボード → **Access → Applications → Add an application (Self-hosted)** から Workers の URL を指定し、自分のメールアドレスのみ許可するポリシーを設定すると、R2 の `.jar` やランキング含め認証されたユーザーのみアクセス可能にできます。

@@ -582,6 +582,409 @@ export class AwtAudioClip {
   }
 }
 
+// --- Pure-JS Synchronous SHA-256 / HMAC-SHA256 / Proof-of-Work ---
+// Synchronous implementation so both async fetch (pm2/pm3) and sync XHR (pmt4 pt40/pt41) work seamlessly,
+// including on non-HTTPS local LAN URLs where crypto.subtle is unavailable.
+const _utf8Encoder = new TextEncoder();
+const _SHA256_K = new Uint32Array([
+  0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
+  0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
+  0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da,
+  0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967,
+  0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85,
+  0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070,
+  0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
+  0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2,
+]);
+
+function _sha256Bytes(msg) {
+  const len = msg.length;
+  const bitLenHi = Math.floor((len * 8) / 0x100000000);
+  const bitLenLo = (len * 8) >>> 0;
+  const paddedLen = ((len + 9 + 63) & ~63);
+  const buf = new Uint8Array(paddedLen);
+  buf.set(msg);
+  buf[len] = 0x80;
+  const dv = new DataView(buf.buffer);
+  dv.setUint32(paddedLen - 8, bitLenHi, false);
+  dv.setUint32(paddedLen - 4, bitLenLo, false);
+
+  let h0 = 0x6a09e667, h1 = 0xbb67ae85, h2 = 0x3c6ef372, h3 = 0xa54ff53a;
+  let h4 = 0x510e527f, h5 = 0x9b05688c, h6 = 0x1f83d9ab, h7 = 0x5be0cd19;
+  const w = new Uint32Array(64);
+
+  for (let off = 0; off < paddedLen; off += 64) {
+    for (let i = 0; i < 16; i++) w[i] = dv.getUint32(off + i * 4, false);
+    for (let i = 16; i < 64; i++) {
+      const s0 = ((w[i - 15] >>> 7) | (w[i - 15] << 25)) ^ ((w[i - 15] >>> 18) | (w[i - 15] << 14)) ^ (w[i - 15] >>> 3);
+      const s1 = ((w[i - 2] >>> 17) | (w[i - 2] << 15)) ^ ((w[i - 2] >>> 19) | (w[i - 2] << 13)) ^ (w[i - 2] >>> 10);
+      w[i] = (w[i - 16] + s0 + w[i - 7] + s1) >>> 0;
+    }
+    let a = h0, b = h1, c = h2, d = h3, e = h4, f = h5, g = h6, h = h7;
+    for (let i = 0; i < 64; i++) {
+      const S1 = ((e >>> 6) | (e << 26)) ^ ((e >>> 11) | (e << 21)) ^ ((e >>> 25) | (e << 7));
+      const ch = (e & f) ^ (~e & g);
+      const t1 = (h + S1 + ch + _SHA256_K[i] + w[i]) >>> 0;
+      const S0 = ((a >>> 2) | (a << 30)) ^ ((a >>> 13) | (a << 19)) ^ ((a >>> 22) | (a << 10));
+      const maj = (a & b) ^ (a & c) ^ (b & c);
+      const t2 = (S0 + maj) >>> 0;
+      h = g; g = f; f = e; e = (d + t1) >>> 0;
+      d = c; c = b; b = a; a = (t1 + t2) >>> 0;
+    }
+    h0 = (h0 + a) >>> 0; h1 = (h1 + b) >>> 0; h2 = (h2 + c) >>> 0; h3 = (h3 + d) >>> 0;
+    h4 = (h4 + e) >>> 0; h5 = (h5 + f) >>> 0; h6 = (h6 + g) >>> 0; h7 = (h7 + h) >>> 0;
+  }
+
+  const out = new Uint8Array(32);
+  const odv = new DataView(out.buffer);
+  odv.setUint32(0, h0, false); odv.setUint32(4, h1, false);
+  odv.setUint32(8, h2, false); odv.setUint32(12, h3, false);
+  odv.setUint32(16, h4, false); odv.setUint32(20, h5, false);
+  odv.setUint32(24, h6, false); odv.setUint32(28, h7, false);
+  return out;
+}
+
+function _bytesToHex(bytes) {
+  let s = '';
+  for (let i = 0; i < bytes.length; i++) s += bytes[i].toString(16).padStart(2, '0');
+  return s;
+}
+
+function _sha256Hex(str) {
+  return _bytesToHex(_sha256Bytes(_utf8Encoder.encode(str)));
+}
+
+function _hmacSha256Hex(keyStr, msgStr) {
+  let keyBytes = _utf8Encoder.encode(keyStr);
+  if (keyBytes.length > 64) keyBytes = _sha256Bytes(keyBytes);
+  const block = new Uint8Array(64);
+  block.set(keyBytes);
+  const msgBytes = _utf8Encoder.encode(msgStr);
+  const inner = new Uint8Array(64 + msgBytes.length);
+  const outer = new Uint8Array(64 + 32);
+  for (let i = 0; i < 64; i++) {
+    inner[i] = block[i] ^ 0x36;
+    outer[i] = block[i] ^ 0x5c;
+  }
+  inner.set(msgBytes, 64);
+  outer.set(_sha256Bytes(inner), 64);
+  return _bytesToHex(_sha256Bytes(outer));
+}
+
+function _solvePow(sessionId, chainHash, prefix = '000') {
+  for (let n = 0; n < 2_000_000; n++) {
+    const nonce = n.toString(36);
+    if (_sha256Hex(`pow|${sessionId}|${chainHash}|${nonce}`).startsWith(prefix)) {
+      return nonce;
+    }
+  }
+  return '0';
+}
+
+function _sanitizeName(raw) {
+  const s = String(raw ?? '')
+    .replace(/[\x00-\x1f\x7f/]/g, '')
+    .trim()
+    .slice(0, 16);
+  return s || 'PLAYER';
+}
+
+const RUNTIME_HEADERS = Object.freeze({
+  'Content-Type': 'application/json',
+  'X-Requested-With': 'PetitMirryRuntime',
+});
+
+// --- Closed-Scope Play Session Guard (Secrets Never Exposed on window / Public Properties) ---
+const _sessionState = {
+  gameId: null,
+  sessionId: null,
+  sessionKey: null,
+  chainHash: null,
+  seq: 0,
+  startedAt: 0,
+  lastBeatAt: 0,
+  lastBeatScore: 0,
+  beatCount: 0,
+  trustedInputs: 0,
+  frameCount: 0,
+  observedScore: 0,
+  observedStage: 0,
+  totalSubmitted: false,
+  stagesSubmitted: false,
+  startPromise: null,
+  beatQueue: Promise.resolve(),
+  turnstileProvider: null,
+  lastMoveInputAt: 0,
+};
+
+function _resetLocalCounters() {
+  _sessionState.seq = 0;
+  _sessionState.startedAt = Date.now();
+  _sessionState.lastBeatAt = 0;
+  _sessionState.lastBeatScore = 0;
+  _sessionState.beatCount = 0;
+  _sessionState.trustedInputs = 0;
+  _sessionState.frameCount = 0;
+  _sessionState.observedScore = 0;
+  _sessionState.observedStage = 0;
+  _sessionState.totalSubmitted = false;
+  _sessionState.stagesSubmitted = false;
+}
+
+export const PlaySessionGuard = Object.freeze({
+  setTurnstileProvider(fn) {
+    _sessionState.turnstileProvider = typeof fn === 'function' ? fn : null;
+  },
+
+  async beginSession(gameId) {
+    if (!LocalRankingStore.serverAvailable) {
+      _sessionState.gameId = gameId;
+      _sessionState.sessionId = null;
+      _sessionState.sessionKey = null;
+      _sessionState.chainHash = null;
+      _resetLocalCounters();
+      return false;
+    }
+    const task = (async () => {
+      let turnstileToken = '';
+      if (_sessionState.turnstileProvider) {
+        try {
+          turnstileToken = (await _sessionState.turnstileProvider()) || '';
+        } catch {}
+      }
+      const res = await fetch('/api/session/start', {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers: RUNTIME_HEADERS,
+        body: JSON.stringify({ gameId, turnstileToken }),
+      });
+      if (!res.ok) {
+        const err = await res.json().catch(() => ({}));
+        throw new Error(err.error || `Session start failed (${res.status})`);
+      }
+      const data = await res.json();
+      if (!data || !data.ok || !data.sessionId || !data.sessionKey || !data.chainHash) {
+        throw new Error('Invalid session response');
+      }
+      _sessionState.gameId = gameId;
+      _sessionState.sessionId = data.sessionId;
+      _sessionState.sessionKey = data.sessionKey;
+      _sessionState.chainHash = data.chainHash;
+      _resetLocalCounters();
+      return true;
+    })();
+    _sessionState.startPromise = task.catch((e) => {
+      console.warn('Failed to initialize play session:', e);
+      return false;
+    });
+    return _sessionState.startPromise;
+  },
+
+  resetRun(gameId) {
+    if (!LocalRankingStore.serverAvailable) {
+      _resetLocalCounters();
+      return;
+    }
+    const elapsed = Date.now() - _sessionState.startedAt;
+    const needsNew =
+      !_sessionState.sessionId ||
+      _sessionState.gameId !== gameId ||
+      _sessionState.totalSubmitted ||
+      _sessionState.stagesSubmitted ||
+      _sessionState.observedScore > 0 ||
+      _sessionState.beatCount > 0 ||
+      elapsed > 2500;
+    if (needsNew) {
+      this.beginSession(gameId);
+    }
+  },
+
+  recordTrustedInput(domEvent, kind = 'action') {
+    if (!domEvent || domEvent.isTrusted !== true) return;
+    if (kind === 'move') {
+      const now = Date.now();
+      if (now - _sessionState.lastMoveInputAt < 250) return;
+      _sessionState.lastMoveInputAt = now;
+    }
+    _sessionState.trustedInputs++;
+  },
+
+  recordFrame() {
+    _sessionState.frameCount++;
+  },
+
+  reportProgress(score, stage = 0, force = false) {
+    const s = Math.max(0, parseInt(score, 10) || 0);
+    const stg = Math.max(0, parseInt(stage, 10) || 0);
+    if (s > _sessionState.observedScore) _sessionState.observedScore = s;
+    if (stg > _sessionState.observedStage) _sessionState.observedStage = stg;
+
+    if (!LocalRankingStore.serverAvailable || !_sessionState.sessionId || _sessionState.totalSubmitted) return;
+
+    const now = Date.now();
+    const scoreDelta = _sessionState.observedScore - _sessionState.lastBeatScore;
+    const elapsedSinceBeat = now - _sessionState.lastBeatAt;
+    const shouldBeat =
+      force ||
+      (scoreDelta > 0 && elapsedSinceBeat >= 3500) ||
+      scoreDelta >= 2000 ||
+      (_sessionState.beatCount === 0 && _sessionState.observedScore > 0 && _sessionState.trustedInputs >= 1 && _sessionState.frameCount >= 5);
+
+    if (!shouldBeat) return;
+
+    const targetScore = _sessionState.observedScore;
+    const targetStage = _sessionState.observedStage;
+    const targetSessionId = _sessionState.sessionId;
+    _sessionState.lastBeatAt = now;
+    _sessionState.lastBeatScore = targetScore;
+
+    _sessionState.beatQueue = _sessionState.beatQueue.then(async () => {
+      if (_sessionState.sessionId !== targetSessionId || _sessionState.totalSubmitted) return;
+      const nextSeq = _sessionState.seq + 1;
+      const inputs = _sessionState.trustedInputs;
+      const frames = _sessionState.frameCount;
+      const prevChain = _sessionState.chainHash;
+      const canonical = `hb|${targetSessionId}|${prevChain}|${nextSeq}|${targetScore}|${targetStage}|${inputs}|${frames}`;
+      const sig = _hmacSha256Hex(_sessionState.sessionKey, canonical);
+      try {
+        const res = await fetch('/api/session/heartbeat', {
+          method: 'POST',
+          credentials: 'same-origin',
+          headers: RUNTIME_HEADERS,
+          body: JSON.stringify({
+            sessionId: targetSessionId,
+            seq: nextSeq,
+            score: targetScore,
+            stage: targetStage,
+            inputs,
+            frames,
+            sig,
+          }),
+        });
+        if (!res.ok) return;
+        const data = await res.json().catch(() => null);
+        if (data && data.ok && _sessionState.sessionId === targetSessionId) {
+          _sessionState.seq = data.seq;
+          _sessionState.chainHash = data.chainHash;
+          _sessionState.beatCount++;
+        }
+      } catch {}
+    });
+  },
+
+  async flushPendingBeatsAsync() {
+    if (_sessionState.startPromise) {
+      await _sessionState.startPromise.catch(() => {});
+    }
+    await _sessionState.beatQueue.catch(() => {});
+  },
+
+  _sendSyncHeartbeatIfNeeded(score, stage) {
+    if (!_sessionState.sessionId || _sessionState.totalSubmitted) return;
+    if (_sessionState.beatCount > 0 && score - _sessionState.lastBeatScore <= 10000) return;
+    const hbScore = Math.max(_sessionState.observedScore, Math.min(score, _sessionState.lastBeatScore + 8000));
+    const hbStage = Math.max(_sessionState.observedStage, stage);
+    const nextSeq = _sessionState.seq + 1;
+    const inputs = _sessionState.trustedInputs;
+    const frames = _sessionState.frameCount;
+    const prevChain = _sessionState.chainHash;
+    const canonical = `hb|${_sessionState.sessionId}|${prevChain}|${nextSeq}|${hbScore}|${hbStage}|${inputs}|${frames}`;
+    const sig = _hmacSha256Hex(_sessionState.sessionKey, canonical);
+    try {
+      const data = LocalRankingStore._postSync('/api/session/heartbeat', {
+        sessionId: _sessionState.sessionId,
+        seq: nextSeq,
+        score: hbScore,
+        stage: hbStage,
+        inputs,
+        frames,
+        sig,
+      });
+      if (data && data.ok) {
+        _sessionState.seq = data.seq;
+        _sessionState.chainHash = data.chainHash;
+        _sessionState.beatCount++;
+        _sessionState.lastBeatScore = hbScore;
+        _sessionState.lastBeatAt = Date.now();
+      }
+    } catch {}
+  },
+
+  buildSubmitTotalPayload(board, rawName, rawScore, rawStage, syncFlush = false) {
+    if (!_sessionState.sessionId || !_sessionState.sessionKey) {
+      throw new Error('有効なプレイセッションがありません');
+    }
+    const name = _sanitizeName(rawName);
+    const score = parseInt(rawScore, 10) || 0;
+    const stage = parseInt(rawStage, 10) || 0;
+    if (syncFlush) {
+      this._sendSyncHeartbeatIfNeeded(score, stage);
+    }
+    const nextSeq = _sessionState.seq + 1;
+    const prevChain = _sessionState.chainHash;
+    const inputs = _sessionState.trustedInputs;
+    const frames = _sessionState.frameCount;
+    const powNonce = _solvePow(_sessionState.sessionId, prevChain, '000');
+    const canonical = `sub|${_sessionState.sessionId}|${prevChain}|${nextSeq}|${board}|${name}|${score}|${stage}|${inputs}|${frames}|${powNonce}`;
+    const sig = _hmacSha256Hex(_sessionState.sessionKey, canonical);
+    return {
+      payload: {
+        board,
+        name,
+        score,
+        stage,
+        sessionId: _sessionState.sessionId,
+        seq: nextSeq,
+        inputs,
+        frames,
+        powNonce,
+        sig,
+      },
+      commit: (resp) => {
+        _sessionState.totalSubmitted = true;
+        if (resp && typeof resp.seq === 'number') _sessionState.seq = resp.seq;
+        else _sessionState.seq = nextSeq;
+        if (resp && resp.chainHash) _sessionState.chainHash = resp.chainHash;
+        else _sessionState.chainHash = _sha256Hex(`ch|${prevChain}|${sig}`);
+      },
+    };
+  },
+
+  buildSubmitStagesPayload(rawName, rawScores) {
+    if (!_sessionState.sessionId || !_sessionState.sessionKey) {
+      throw new Error('有効なプレイセッションがありません');
+    }
+    const name = _sanitizeName(rawName);
+    const scores = Array.from({ length: 10 }, (_, i) => Math.max(0, parseInt(rawScores[i], 10) || 0));
+    const nextSeq = _sessionState.seq + 1;
+    const prevChain = _sessionState.chainHash;
+    const inputs = _sessionState.trustedInputs;
+    const frames = _sessionState.frameCount;
+    const powNonce = _solvePow(_sessionState.sessionId, prevChain, '000');
+    const canonical = `stg|${_sessionState.sessionId}|${prevChain}|${nextSeq}|${name}|${scores.join(',')}|${inputs}|${frames}|${powNonce}`;
+    const sig = _hmacSha256Hex(_sessionState.sessionKey, canonical);
+    return {
+      payload: {
+        name,
+        scores,
+        sessionId: _sessionState.sessionId,
+        seq: nextSeq,
+        inputs,
+        frames,
+        powNonce,
+        sig,
+      },
+      commit: (resp) => {
+        _sessionState.stagesSubmitted = true;
+        if (resp && typeof resp.seq === 'number') _sessionState.seq = resp.seq;
+        else _sessionState.seq = nextSeq;
+        if (resp && resp.chainHash) _sessionState.chainHash = resp.chainHash;
+        else _sessionState.chainHash = _sha256Hex(`ch|${prevChain}|${sig}`);
+      },
+    };
+  },
+});
+
 // --- Server API + LocalStorage Fallback Ranking Store ---
 export const PMT4_STAGE_TITLES = [
   'シーケンスターゲット',
@@ -599,7 +1002,9 @@ export const PMT4_STAGE_TITLES = [
 export class LocalRankingStore {
   static serverAvailable = false;
   static resetAllowed = true;
+  static turnstileSiteKey = '';
   static cache = null;
+  static lastError = null;
 
   static _key(id) {
     return `my_pm_ranking_v1_${id}`;
@@ -613,13 +1018,15 @@ export class LocalRankingStore {
       if (!info || !info.ok) throw new Error('invalid health');
       this.serverAvailable = true;
       this.resetAllowed = !!info.resetAllowed;
+      this.turnstileSiteKey = info.turnstileSiteKey || '';
       await this.refreshFromServer();
-      return { mode: 'server', resetAllowed: this.resetAllowed };
+      return { mode: 'server', resetAllowed: this.resetAllowed, turnstileSiteKey: this.turnstileSiteKey };
     } catch {
       this.serverAvailable = false;
       this.resetAllowed = true;
+      this.turnstileSiteKey = '';
       this.cache = null;
-      return { mode: 'local', resetAllowed: true };
+      return { mode: 'local', resetAllowed: true, turnstileSiteKey: '' };
     }
   }
 
@@ -667,7 +1074,8 @@ export class LocalRankingStore {
     if (this.serverAvailable) {
       const res = await fetch('/api/rankings/reset', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        credentials: 'same-origin',
+        headers: RUNTIME_HEADERS,
         body: '{}',
       });
       if (!res.ok) {
@@ -687,35 +1095,52 @@ export class LocalRankingStore {
     const xhr = new XMLHttpRequest();
     xhr.open('POST', url, false);
     xhr.setRequestHeader('Content-Type', 'application/json');
+    xhr.setRequestHeader('X-Requested-With', 'PetitMirryRuntime');
     xhr.send(JSON.stringify(payload));
+    const parsed = (() => {
+      try { return JSON.parse(xhr.responseText); } catch { return null; }
+    })();
     if (xhr.status >= 200 && xhr.status < 300) {
-      return JSON.parse(xhr.responseText);
+      return parsed;
     }
-    throw new Error(`HTTP ${xhr.status}`);
+    const err = new Error((parsed && parsed.error) || `HTTP ${xhr.status}`);
+    err.status = xhr.status;
+    throw err;
   }
 
   static async submitTotalAsync(board, name, score, stage) {
+    this.lastError = null;
     const defaultFactory =
       board === 'pm2' ? () => this.defaultPm2()
         : board === 'pmt4_total' ? () => this.defaultPmt4Total()
           : () => this.defaultPm3Mode();
     if (this.serverAvailable) {
       try {
+        await PlaySessionGuard.flushPendingBeatsAsync();
+        // Flush a final heartbeat before submitting if score jumped recently
+        PlaySessionGuard.reportProgress(score, stage, true);
+        await PlaySessionGuard.flushPendingBeatsAsync();
+        const { payload, commit } = PlaySessionGuard.buildSubmitTotalPayload(board, name, score, stage, false);
         const res = await fetch('/api/rankings/submit', {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ board, name, score, stage }),
+          credentials: 'same-origin',
+          headers: RUNTIME_HEADERS,
+          body: JSON.stringify(payload),
         });
-        if (res.ok) {
-          const data = await res.json();
-          if (data.ok && data.entries) {
-            if (!this.cache) this.cache = {};
-            this.cache[board] = data.entries;
-            return data.rank;
-          }
+        const data = await res.json().catch(() => null);
+        if (res.ok && data && data.ok && data.entries) {
+          commit(data);
+          if (!this.cache) this.cache = {};
+          this.cache[board] = data.entries;
+          return data.rank;
         }
+        this.lastError = (data && data.error) || `サーバー登録に失敗しました (HTTP ${res.status})`;
+        console.warn('Server submit rejected:', this.lastError);
+        return null;
       } catch (e) {
-        console.warn('Server submit failed, falling back to localStorage:', e);
+        this.lastError = e?.message || 'サーバーへの送信に失敗しました';
+        console.warn('Server submit failed:', e);
+        return null;
       }
     }
     return this._submitTotalLocal(board, defaultFactory, name, score, stage, board === 'pm2' ? 40 : board === 'pmt4_total' ? 100 : 50);
@@ -788,21 +1213,23 @@ export class LocalRankingStore {
   }
 
   static submitTotal(key, defaultFactory, name, score, stage, maxLen = 100) {
+    this.lastError = null;
     if (this.serverAvailable) {
       try {
-        const data = this._postSync('/api/rankings/submit', {
-          board: key,
-          name,
-          score: parseInt(score, 10) || 0,
-          stage: parseInt(stage, 10) || 0,
-        });
+        const { payload, commit } = PlaySessionGuard.buildSubmitTotalPayload(key, name, score, stage, true);
+        const data = this._postSync('/api/rankings/submit', payload);
         if (data && data.ok) {
+          commit(data);
           if (!this.cache) this.cache = {};
           this.cache[key] = data.entries;
           return data.rank;
         }
+        this.lastError = (data && data.error) || 'サーバー登録が拒否されました';
+        return -2;
       } catch (e) {
-        console.warn('Sync server submit failed, falling back to localStorage:', e);
+        this.lastError = e?.message || 'サーバーへの送信に失敗しました';
+        console.warn('Sync server submit failed:', e);
+        return -2;
       }
     }
     return this._submitTotalLocal(key, defaultFactory, name, score, stage, maxLen);
@@ -811,17 +1238,20 @@ export class LocalRankingStore {
   static submitPmt4Stages(name, scores) {
     if (this.serverAvailable) {
       try {
-        const data = this._postSync('/api/rankings/submit-stages', {
-          name,
-          scores: scores.map((s) => parseInt(s, 10) || 0),
-        });
+        const { payload, commit } = PlaySessionGuard.buildSubmitStagesPayload(name, scores);
+        const data = this._postSync('/api/rankings/submit-stages', payload);
         if (data && data.ok) {
+          commit(data);
           if (!this.cache) this.cache = {};
           this.cache.pmt4_stg = data.stages;
-          return;
+          return true;
         }
+        this.lastError = (data && data.error) || 'ステージランキング登録が拒否されました';
+        return false;
       } catch (e) {
-        console.warn('Sync stage submit failed, falling back to localStorage:', e);
+        this.lastError = e?.message || 'ステージランキング送信に失敗しました';
+        console.warn('Sync stage submit failed:', e);
+        return false;
       }
     }
     const stages = this.getList('pmt4_stg', () => this.defaultPmt4Stages());
@@ -868,8 +1298,8 @@ export class LocalRankingStore {
     if (path.endsWith('pt41.cgi')) {
       const scores = [];
       for (let i = 0; i < 10; i++) scores.push(params.get(`stg${i}`) || '0');
-      this.submitPmt4Stages(params.get('name'), scores);
-      if (onRankingUpdated) onRankingUpdated('pmt4_stg', 1);
+      const ok = this.submitPmt4Stages(params.get('name'), scores);
+      if (onRankingUpdated && ok !== false) onRankingUpdated('pmt4_stg', 1);
       return ['1', '<P>'];
     }
     if (path.endsWith('mod1rank.cgi') || path.endsWith('mod2rank.cgi')) {
@@ -988,6 +1418,7 @@ export class JavaApplet {
   }
   repaint() {
     if (this.$rt.stopped) return;
+    PlaySessionGuard.recordFrame();
     if (typeof this.$update === 'function') {
       this.$update(this.$rt.screenGraphics);
     }
@@ -1041,7 +1472,6 @@ export function createRuntime({ gameId, canvas, soundManager, onRankingUpdated }
     screenGraphics,
     images: new Map(),
     stopped: false,
-    speedMultiplier: 1.0,
     Applet: JavaApplet,
     Color: AwtColor,
     Font: AwtFont,
@@ -1147,6 +1577,13 @@ export function createRuntime({ gameId, canvas, soundManager, onRankingUpdated }
       await Promise.all(promises);
     },
   };
+
+  Object.defineProperty(rt, 'speedMultiplier', {
+    value: 1.0,
+    writable: false,
+    configurable: false,
+    enumerable: true,
+  });
 
   return rt;
 }

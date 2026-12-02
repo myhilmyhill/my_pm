@@ -2,6 +2,7 @@ import {
   AwtEvent,
   LocalRankingStore,
   PMT4_STAGE_TITLES,
+  PlaySessionGuard,
   SoundManager,
   createRuntime,
   domKeyToJavaKey,
@@ -160,8 +161,135 @@ function syncAppletRankings(gameId, applet) {
   }
 }
 
+function setupOptionalTurnstile(siteKey) {
+  if (!siteKey) return;
+  let scriptPromise = null;
+  let container = null;
+
+  function loadTurnstileScript() {
+    if (window.turnstile) return Promise.resolve(window.turnstile);
+    if (!scriptPromise) {
+      scriptPromise = new Promise((resolve, reject) => {
+        const s = document.createElement('script');
+        s.src = 'https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit';
+        s.async = true;
+        s.defer = true;
+        s.onload = () => resolve(window.turnstile);
+        s.onerror = () => reject(new Error('Failed to load Turnstile'));
+        document.head.appendChild(s);
+      });
+    }
+    return scriptPromise;
+  }
+
+  PlaySessionGuard.setTurnstileProvider(async () => {
+    const ts = await loadTurnstileScript();
+    if (!container) {
+      container = document.createElement('div');
+      container.style.position = 'fixed';
+      container.style.left = '-9999px';
+      container.style.bottom = '0';
+      document.body.appendChild(container);
+    }
+    return new Promise((resolve, reject) => {
+      const host = document.createElement('div');
+      container.appendChild(host);
+      let widgetId = null;
+      const cleanup = () => {
+        if (widgetId !== null && ts.remove) {
+          try { ts.remove(widgetId); } catch {}
+        }
+        host.remove();
+      };
+      const timer = setTimeout(() => {
+        cleanup();
+        reject(new Error('Turnstile timeout'));
+      }, 15000);
+      widgetId = ts.render(host, {
+        sitekey: siteKey,
+        size: 'invisible',
+        callback: (token) => {
+          clearTimeout(timer);
+          cleanup();
+          resolve(token);
+        },
+        'error-callback': () => {
+          clearTimeout(timer);
+          cleanup();
+          reject(new Error('Turnstile verification error'));
+        },
+      });
+    });
+  });
+}
+
+function attachGameplayTelemetry(gameId, applet) {
+  if (!applet) return;
+  if ((gameId === 'pm2' || gameId === 'pm3') && applet.f_data) {
+    const d = applet.f_data;
+    const readCurrentStage = () => (gameId === 'pm3' ? (d.f_end_stage | 0) : (d.f_now_clear | 0));
+    const reportLive = (force = false) => {
+      const total = Math.max(0, (d.f_score | 0) + Math.max(0, d.f_score_s | 0));
+      PlaySessionGuard.reportProgress(total, Math.max(0, readCurrentStage()), force);
+    };
+
+    if (typeof d.m_AllResetGame__V === 'function') {
+      const origReset = d.m_AllResetGame__V.bind(d);
+      d.m_AllResetGame__V = () => {
+        origReset();
+        PlaySessionGuard.resetRun(gameId);
+      };
+    }
+    for (const mName of ['m_AddScoreS__I_V', 'm_SetScoreS__I_V']) {
+      if (typeof d[mName] === 'function') {
+        const orig = d[mName].bind(d);
+        d[mName] = (v) => {
+          orig(v);
+          reportLive(false);
+        };
+      }
+    }
+    for (const mName of ['m_AddScore__I_V', 'm_SetScore__I_V']) {
+      if (typeof d[mName] === 'function') {
+        const orig = d[mName].bind(d);
+        d[mName] = (v) => {
+          orig(v);
+          reportLive(true);
+        };
+      }
+    }
+  } else if (gameId === 'pmt4') {
+    const reportLive = (force = false) => {
+      const total = Math.max(0, (applet.f_score | 0) + Math.max(0, applet.f_d_score | 0));
+      PlaySessionGuard.reportProgress(total, Math.max(0, applet.f_stage | 0), force);
+    };
+    if (typeof applet.m_ResetAll__V === 'function') {
+      const origReset = applet.m_ResetAll__V.bind(applet);
+      applet.m_ResetAll__V = () => {
+        origReset();
+        PlaySessionGuard.resetRun('pmt4');
+      };
+    }
+    if (typeof applet.m_AddScore__I_V === 'function') {
+      const origAdd = applet.m_AddScore__I_V.bind(applet);
+      applet.m_AddScore__I_V = (v) => {
+        origAdd(v);
+        reportLive(false);
+      };
+    }
+    if (typeof applet.m_StageResult__V === 'function') {
+      const origRes = applet.m_StageResult__V.bind(applet);
+      applet.m_StageResult__V = () => {
+        origRes();
+        reportLive(true);
+      };
+    }
+  }
+}
+
 function attachRankingBridge(gameId, applet) {
   syncAppletRankings(gameId, applet);
+  attachGameplayTelemetry(gameId, applet);
   if (gameId === 'pm2' && applet.f_rank && typeof applet.f_rank.m_SetRank__Ljava_lang_String_II_V === 'function') {
     const r = applet.f_rank;
     const orig = r.m_SetRank__Ljava_lang_String_II_V.bind(r);
@@ -169,6 +297,10 @@ function attachRankingBridge(gameId, applet) {
       orig(name, score, stage);
       LocalRankingStore.submitTotalAsync('pm2', name, score, stage).then((rank) => {
         syncAppletRankings('pm2', applet);
+        if (rank === null) {
+          showToast(`ランキング登録エラー: ${LocalRankingStore.lastError || '検証に失敗しました'}`);
+          return;
+        }
         const dest = LocalRankingStore.serverAvailable ? 'サーバー' : 'ローカル';
         if (typeof rank === 'number' && rank >= 0 && rank < 40) {
           showToast(`${dest}ランキングに保存しました（${rank + 1}位）`);
@@ -185,6 +317,10 @@ function attachRankingBridge(gameId, applet) {
       const board = r.f_view_flag === 1 ? 'pm3_mod2' : 'pm3_mod1';
       LocalRankingStore.submitTotalAsync(board, name, score, stage).then((rank) => {
         syncAppletRankings('pm3', applet);
+        if (rank === null) {
+          showToast(`ランキング登録エラー: ${LocalRankingStore.lastError || '検証に失敗しました'}`);
+          return;
+        }
         const dest = LocalRankingStore.serverAvailable ? 'サーバー' : 'ローカル';
         if (typeof rank === 'number' && rank >= 0 && rank < 50) {
           showToast(`${dest}ランキングに保存しました（${rank + 1}位）`);
@@ -248,6 +384,10 @@ async function launchGame(gameId) {
       soundManager,
       onRankingUpdated: (_key, rank) => {
         syncAppletRankings(gameId, currentApplet);
+        if (rank === -2) {
+          showToast(`ランキング登録エラー: ${LocalRankingStore.lastError || '検証に失敗しました'}`);
+          return;
+        }
         const dest = LocalRankingStore.serverAvailable ? 'サーバー' : 'ローカル';
         if (typeof rank === 'number' && rank >= 0 && rank < 100) {
           showToast(`${dest}ランキングに保存されました（${rank + 1}位）`);
@@ -262,7 +402,10 @@ async function launchGame(gameId) {
 
     loadingText.textContent = '画像・音声をメモリに準備中...';
     loadingBar.style.width = '90%';
-    await rt.mountJarAssets(jarBundle);
+    await Promise.all([
+      rt.mountJarAssets(jarBundle),
+      PlaySessionGuard.beginSession(gameId),
+    ]);
     if (token !== launchToken) return;
 
     loadingBar.style.width = '100%';
@@ -302,6 +445,7 @@ canvas.addEventListener('pointerdown', (e) => {
   soundManager.unlock();
   canvas.focus({ preventScroll: true });
   if (!currentApplet) return;
+  PlaySessionGuard.recordTrustedInput(e, 'action');
   isPointerDown = true;
   const { x, y } = getCanvasCoords(e);
   currentApplet.$handleEvent(new AwtEvent(501, x, y));
@@ -317,6 +461,7 @@ window.addEventListener('pointerup', (e) => {
 
 canvas.addEventListener('pointermove', (e) => {
   if (!currentApplet) return;
+  PlaySessionGuard.recordTrustedInput(e, 'move');
   const { x, y } = getCanvasCoords(e);
   currentApplet.$handleEvent(new AwtEvent(isPointerDown ? 506 : 503, x, y));
 });
@@ -332,6 +477,7 @@ window.addEventListener('keydown', (e) => {
   const meta = GAME_CATALOG[currentGameId];
   const javaKey = domKeyToJavaKey(e, meta.forceLowerAlpha);
   if (javaKey) {
+    PlaySessionGuard.recordTrustedInput(e, 'action');
     if (
       document.activeElement === canvas ||
       currentGameId === 'pmt4' ||
@@ -510,7 +656,10 @@ rankingReset.addEventListener('click', async () => {
 });
 
 (async () => {
-  await LocalRankingStore.initBackend();
+  const backend = await LocalRankingStore.initBackend();
+  if (backend.turnstileSiteKey) {
+    setupOptionalTurnstile(backend.turnstileSiteKey);
+  }
   updateBackendBadges();
   const urlGame = new URLSearchParams(location.search).get('game');
   launchGame(GAME_CATALOG[urlGame] ? urlGame : 'pm2');
