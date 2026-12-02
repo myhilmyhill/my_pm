@@ -92,6 +92,7 @@ body {
 .screen-bezel {
   position: relative; border: 4px ridge #7c6cc4; background: #000; line-height: 0;
   box-shadow: 0 0 0 2px #100c20, 0 8px 24px rgba(0, 0, 0, 0.5); overflow: hidden;
+  user-select: none; -webkit-user-select: none; -webkit-touch-callout: none;
 }
 
 #game-canvas {
@@ -99,6 +100,7 @@ body {
   max-width: calc(100vw - 88px); max-height: calc(100vw - 88px);
   image-rendering: pixelated; image-rendering: crisp-edges;
   cursor: crosshair; outline: none; touch-action: none;
+  user-select: none; -webkit-user-select: none; -webkit-touch-callout: none;
 }
 #game-canvas:focus { box-shadow: inset 0 0 0 2px var(--accent); }
 

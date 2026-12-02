@@ -189,11 +189,12 @@ export class AwtPolygon {
 }
 
 export class AwtEvent {
-  constructor(id, x = 0, y = 0, key = 0) {
+  constructor(id, x = 0, y = 0, key = 0, modifiers = 0) {
     this.id = id | 0;
     this.x = x | 0;
     this.y = y | 0;
     this.key = key | 0;
+    this.modifiers = modifiers | 0;
   }
 }
 

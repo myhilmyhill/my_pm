@@ -19,7 +19,7 @@ const GAME_CATALOG = {
     forceLowerAlpha: false,
     controls: [
       '<strong>マウス移動</strong>：照準・カーソル移動',
-      '<strong>左クリック</strong>：射撃・決定',
+      '<strong>左 / 右クリック</strong>：射撃・決定（右クリックメニュー無効）',
       '<strong>矢印キー / Z / X / Space</strong>：一部メニュー・操作に対応',
     ],
   },
@@ -32,7 +32,7 @@ const GAME_CATALOG = {
     forceLowerAlpha: false,
     controls: [
       '<strong>マウス移動</strong>：照準・カーソル移動',
-      '<strong>左クリック</strong>：射撃・決定',
+      '<strong>左 / 右クリック</strong>：射撃・決定（右クリックメニュー無効）',
       '<strong>矢印キー / Z / X / Space</strong>：補助キー操作',
     ],
   },
@@ -52,6 +52,7 @@ const GAME_CATALOG = {
 };
 
 const canvas = document.getElementById('game-canvas');
+const screenBezel = canvas.closest('.screen-bezel');
 const loadingOverlay = document.getElementById('loading-overlay');
 const loadingText = document.getElementById('loading-text');
 const loadingBar = document.getElementById('loading-bar');
@@ -88,6 +89,9 @@ let currentGameId = 'pm2';
 let currentRt = null;
 let currentApplet = null;
 let isPointerDown = false;
+let activeButtons = 0;
+let suppressWindowContextMenu = false;
+let clearContextMenuTimer = null;
 let launchToken = 0;
 let toastTimer = null;
 
@@ -333,6 +337,8 @@ function attachRankingBridge(gameId, applet) {
 }
 
 function stopCurrentGame() {
+  isPointerDown = false;
+  activeButtons = 0;
   if (currentApplet) {
     try { currentApplet.$stop(); } catch {}
     currentApplet = null;
@@ -431,6 +437,22 @@ async function launchGame(gameId) {
 }
 
 // --- Canvas Pointer & Keyboard Events ---
+const ACTIVE_BUTTON_MASK = 1 | 2; // bit 0: left (button 0), bit 1: right (button 2)
+const AWT_META_MASK = 4; // java.awt.Event.META_MASK (right mouse button)
+
+function buttonBitFromEvent(e) {
+  if (e.button === 0) return 1;
+  if (e.button === 2) return 2;
+  return 0;
+}
+
+function scheduleClearContextMenuSuppression() {
+  clearTimeout(clearContextMenuTimer);
+  clearContextMenuTimer = setTimeout(() => {
+    suppressWindowContextMenu = false;
+  }, 0);
+}
+
 function getCanvasCoords(e) {
   const rect = canvas.getBoundingClientRect();
   const x = Math.floor(((e.clientX - rect.left) / rect.width) * canvas.width);
@@ -441,29 +463,107 @@ function getCanvasCoords(e) {
   };
 }
 
+(screenBezel || canvas).addEventListener('contextmenu', (e) => {
+  e.preventDefault();
+});
+
+window.addEventListener('contextmenu', (e) => {
+  if (suppressWindowContextMenu) {
+    e.preventDefault();
+    suppressWindowContextMenu = false;
+  }
+});
+
+canvas.addEventListener('auxclick', (e) => {
+  if (e.button === 2) e.preventDefault();
+});
+
 canvas.addEventListener('pointerdown', (e) => {
+  const bit = buttonBitFromEvent(e);
+  if (!bit) return;
+  if (bit === 2) {
+    e.preventDefault();
+    clearTimeout(clearContextMenuTimer);
+    suppressWindowContextMenu = true;
+  }
   soundManager.unlock();
   canvas.focus({ preventScroll: true });
   if (!currentApplet) return;
   PlaySessionGuard.recordTrustedInput(e, 'action');
+  activeButtons = (e.buttons & ACTIVE_BUTTON_MASK) || bit;
   isPointerDown = true;
   const { x, y } = getCanvasCoords(e);
-  currentApplet.$handleEvent(new AwtEvent(501, x, y));
+  currentApplet.$handleEvent(new AwtEvent(501, x, y, 0, bit === 2 ? AWT_META_MASK : 0));
 });
 
 window.addEventListener('pointerup', (e) => {
+  const bit = buttonBitFromEvent(e);
+  if (bit === 2 && suppressWindowContextMenu) {
+    scheduleClearContextMenuSuppression();
+  }
   if (!isPointerDown) return;
+  const remaining = e.buttons & ACTIVE_BUTTON_MASK;
+  activeButtons = bit ? (remaining & ~bit) : remaining;
+  if (activeButtons !== 0) return;
   isPointerDown = false;
   if (!currentApplet) return;
   const { x, y } = getCanvasCoords(e);
-  currentApplet.$handleEvent(new AwtEvent(502, x, y));
+  currentApplet.$handleEvent(new AwtEvent(502, x, y, 0, bit === 2 ? AWT_META_MASK : 0));
+});
+
+window.addEventListener('pointercancel', (e) => {
+  if (suppressWindowContextMenu) {
+    scheduleClearContextMenuSuppression();
+  }
+  if (!isPointerDown) return;
+  isPointerDown = false;
+  activeButtons = 0;
+  if (!currentApplet) return;
+  const { x, y } = getCanvasCoords(e);
+  currentApplet.$handleEvent(new AwtEvent(502, x, y, 0, 0));
+});
+
+window.addEventListener('blur', () => {
+  suppressWindowContextMenu = false;
+  if (!isPointerDown) return;
+  isPointerDown = false;
+  activeButtons = 0;
+  if (currentApplet) {
+    currentApplet.$handleEvent(new AwtEvent(502, 0, 0, 0, 0));
+  }
 });
 
 canvas.addEventListener('pointermove', (e) => {
   if (!currentApplet) return;
-  PlaySessionGuard.recordTrustedInput(e, 'move');
   const { x, y } = getCanvasCoords(e);
-  currentApplet.$handleEvent(new AwtEvent(isPointerDown ? 506 : 503, x, y));
+  if (isPointerDown && e.pointerType === 'mouse') {
+    const nextButtons = e.buttons & ACTIVE_BUTTON_MASK;
+    const pressed = nextButtons & ~activeButtons;
+    const released = activeButtons & ~nextButtons;
+    activeButtons = nextButtons;
+    if (released & 2) {
+      scheduleClearContextMenuSuppression();
+    }
+    if (pressed) {
+      if (pressed & 2) {
+        clearTimeout(clearContextMenuTimer);
+        suppressWindowContextMenu = true;
+      }
+      PlaySessionGuard.recordTrustedInput(e, 'action');
+      currentApplet.$handleEvent(new AwtEvent(501, x, y, 0, (pressed & 2) ? AWT_META_MASK : 0));
+      return;
+    }
+    if (activeButtons === 0) {
+      isPointerDown = false;
+      currentApplet.$handleEvent(new AwtEvent(502, x, y, 0, (released & 2) ? AWT_META_MASK : 0));
+      return;
+    }
+    PlaySessionGuard.recordTrustedInput(e, 'move');
+    currentApplet.$handleEvent(new AwtEvent(506, x, y, 0, (activeButtons & 2) ? AWT_META_MASK : 0));
+    return;
+  }
+  PlaySessionGuard.recordTrustedInput(e, 'move');
+  currentApplet.$handleEvent(new AwtEvent(isPointerDown ? 506 : 503, x, y, 0, 0));
 });
 
 window.addEventListener('keydown', (e) => {
